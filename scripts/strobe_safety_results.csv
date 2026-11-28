@@ -1,0 +1,5 @@
+scenario,attempt_hz,allow_burst,duration_sec,flash_count,actual_hz,max_rate_1s,max_continuous_sec,cooldown_hits
+steady_8hz_sync,8,0,120,732,6.1,8,1.0,144
+steady_12hz_push,12,1,120,1220,10.166666666666666,13,10.58333333333334,221
+aggressive_20hz_abuse,20,1,120,1095,9.125,15,0.75,1305
+extreme_30hz_abuse,30,1,120,1275,10.625,15,0.4999999999999999,2326

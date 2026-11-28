@@ -16,9 +16,9 @@ def pct(values: list[float], p: float) -> float:
 
 
 def classify_use_case(bpm: float) -> str:
-    if 105 <= bpm <= 180:
+    if 100 <= bpm <= 200:
         return "rave_like"
-    if 90 <= bpm < 105:
+    if 80 <= bpm < 100:
         return "midtempo_like"
     return "other"
 

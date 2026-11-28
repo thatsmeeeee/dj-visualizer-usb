@@ -119,3 +119,4 @@ else
   echo "Chrome/Edge not found, opening default browser."
   read -r -p "Press Enter when done to stop the server..." _
 fi
+

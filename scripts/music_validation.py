@@ -146,7 +146,7 @@ def process_track(path: Path, max_seconds: float = 90.0, debug: bool = False) ->
         flash = np.zeros(len(beat_score), dtype=bool)
         beat_times = librosa.frames_to_time(beat_frames, sr=sr, hop_length=hop)
         flashed_recent: list[float] = []
-        rhythmic_mode = (105 <= tempo <= 180) and (bpm_conf >= 0.28)
+        rhythmic_mode = (100 <= tempo <= 200) and (bpm_conf >= 0.20)
         for i in range(len(beat_score)):
             down = beat_in_bar[i] == 1
             transient = clamp(b_flux[i] * 0.8 + b_sub[i] * 0.4, 0, 1.4)
@@ -170,7 +170,7 @@ def process_track(path: Path, max_seconds: float = 90.0, debug: bool = False) ->
                 by_signal += 1
             elif (not down) and hot[i] < 0.48 and b_tension[i] < 0.30:
                 by_signal -= 1
-            hard_cap = 18 if rhythmic_mode else 14
+            hard_cap = 22 if rhythmic_mode else 14
             budget = int(clamp(by_signal, 1, hard_cap))
             if len(flashed_recent) >= budget:
                 continue

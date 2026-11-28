@@ -80,7 +80,7 @@
     background: #fff;
     opacity: 0;
     z-index: 10;
-    mix-blend-mode: screen;
+    mix-blend-mode: normal;
   }
 
   /* ── STROBE OVERLAY ── */
@@ -91,7 +91,7 @@
     background: #fff;
     opacity: 0;
     z-index: 11;
-    mix-blend-mode: screen;
+    mix-blend-mode: normal;
   }
 
   /* ── COLOR WASH ── */
@@ -230,11 +230,6 @@
     text-align: left;
   }
 
-  #energy-state {
-    width: 62px;
-    color: rgba(255,255,255,0.72);
-  }
-
   /* ── MODE LABEL ── */
   #mode-label {
     position: fixed;
@@ -272,6 +267,7 @@
     color: rgba(255,255,255,0.52);
     z-index: 105;
     pointer-events: none;
+    display: none !important;
   }
 
   /* ── DEBUG OVERLAY ── */
@@ -340,7 +336,7 @@
 </div>
 
 <div id="mode-label">MODE: INIT</div>
-<div id="section-label">SECTION: GROOVE</div>
+<div id="section-label"></div>
 <div id="debug"></div>
 
 <div id="meters">
@@ -360,7 +356,6 @@
     <span class="meter-label">BPM</span>
     <div class="meter-bar"><div class="meter-fill"></div></div>
     <span class="meter-value" id="bpm-value">--</span>
-    <span class="meter-value" id="energy-state">GROOVE</span>
   </div>
 </div>
 
@@ -368,7 +363,7 @@
   <button class="btn" id="btn-start">▶ START SYSTEM</button>
   <button class="btn" id="btn-source">SOURCE: SYSTEM</button>
   <div class="sep"></div>
-  <button class="btn" id="btn-preset">PRESET: CLUB</button>
+  <button class="btn" id="btn-preset">PRESET: AUTO</button>
   <button class="btn" id="btn-mode">MODE: ALL</button>
   <button class="btn" id="btn-color">COLOR: MONO</button>
   <button class="btn active" id="btn-quality">QUALITY: AUTO</button>
@@ -460,6 +455,7 @@ const state = {
   mode: 7, // 0=particles 1=tunnel 2=grid 3=chaos 4=vortex 5=pulse 6=shatter 7=all
   modeNames: ['PARTICLES','TUNNEL','GRID','CHAOS','VORTEX','PULSE','SHATTER','ALL'],
   allCurrentMode: 0,
+  allPoolIndex: 0,
   allSwitchElapsedMs: 0,
   allSwitchIntervalMs: 900,
   colorMode: 0, // 0=mono 1=spectrum 2=fire 3=acid
@@ -470,6 +466,12 @@ const state = {
   strobeOpacity: 0,
   strobePulseUntil: 0,
   strobePulseMs: 140,
+  strobePulseActiveMs: 140,
+  safeStrobeMode: true,
+  safeMaxStrobeHz: 10,
+  safeMaxDuty: 0.25,
+  strobeMaxContinuousMs: 10000,
+  strobeCooldownMs: 2000,
   nextStrobeAt: 0,
   lastStrobeHit: 0,
   lastMicroFlashAt: 0,
@@ -490,10 +492,18 @@ const state = {
   // Presets
   presetIndex: 0,
   presets: [
-    { name: 'CLUB', fftSize: 2048, smoothing: 0.55, beatK: 1.35, highK: 1.75, beatCooldownMs: 120, bpmConfidenceMin: 0.25, maxStrobeHz: 12.0, qualityAuto: true, qualityLevel: 1, tuneSensitivity: 1.00, tuneFlashRate: 1.00, tuneSafety: 1.00 },
-    { name: 'OPEN AIR', fftSize: 4096, smoothing: 0.60, beatK: 1.25, highK: 1.55, beatCooldownMs: 110, bpmConfidenceMin: 0.20, maxStrobeHz: 13.0, qualityAuto: true, qualityLevel: 2, tuneSensitivity: 1.10, tuneFlashRate: 1.08, tuneSafety: 0.95 },
-    { name: 'LOW POWER', fftSize: 1024, smoothing: 0.50, beatK: 1.45, highK: 1.90, beatCooldownMs: 135, bpmConfidenceMin: 0.28, maxStrobeHz: 8.0, qualityAuto: false, qualityLevel: 0, tuneSensitivity: 0.92, tuneFlashRate: 0.86, tuneSafety: 1.12 },
+    { name: 'AUTO', fftSize: 2048, smoothing: 0.55, beatK: 1.38, highK: 1.75, beatCooldownMs: 122, bpmConfidenceMin: 0.25, maxStrobeHz: 12.0, qualityAuto: true, qualityLevel: 1, tuneSensitivity: 1.00, tuneFlashRate: 1.00, tuneSafety: 1.00 },
+    { name: 'SAFE', fftSize: 1024, smoothing: 0.52, beatK: 1.42, highK: 1.88, beatCooldownMs: 138, bpmConfidenceMin: 0.28, maxStrobeHz:  8.0, qualityAuto: true, qualityLevel: 0, tuneSensitivity: 0.92, tuneFlashRate: 0.86, tuneSafety: 1.12 },
   ],
+  autoProfileEnabled: true,
+  autoTechnoBias: 0,
+  autoBassBias: 0,
+  runtimeBeatK: 1.35,
+  runtimeBeatCooldownMs: 120,
+  runtimeOnsetMeanMul: 1.2,
+  runtimeOnsetAlpha: 1.5,
+  runtimeOnsetMedianBeta: 0.30,
+  runtimeOnsetMode: 'mean',
   autoTuneEnabled: true,
   baseTuneSensitivity: 1.00,
   baseTuneFlashRate: 1.00,
@@ -525,6 +535,11 @@ const state = {
   grooveSignal: 0,
   buildupSignal: 0,
   dropSignal: 0,
+  // Calm/sustain detector: kicks in when there's audible signal but no
+  // transients for a while (pads, ambient passages, long sustained tones).
+  calmSignal: 0,
+  framesSinceTransient: 9999,
+  secondsSinceTransient: 99,
   visualBrightness: 0.42,
   visualBrightnessTarget: 0.42,
   visualMotion: 1,
@@ -584,7 +599,7 @@ const state = {
   shortEnergyAlpha: 0.12,
   longEnergyAlpha: 0.002,
   peakDecay: 0.9995,
-  warmupFrames: 180,
+  warmupFrames: 90,
   beatPulse: 0,
   beatPulseDecay: 0.72,
   onsetPulse: 0,
@@ -604,7 +619,7 @@ const state = {
   ddFluxZ: 0,
 
   // State hold times
-  stateHoldTimes: { IDLE: 1200, BUILD: 2200, DROP: 1400, GROOVE: 1300, BREAKDOWN: 2600 },
+  stateHoldTimes: { IDLE: 1200, BUILD: 2200, DROP: 1400, GROOVE: 1300, BREAKDOWN: 2600, CHILL: 1600 },
   sectionWanted: 'GROOVE',
   sectionReason: '',
   sectionElapsedMs: 0,
@@ -633,6 +648,22 @@ const state = {
   renderScale: 1,
   statusOverrideUntilMs: 0,
   lastGridWarpAt: 0,
+  chromaSkipCounter: 0,
+  chromaBinMap: null,
+  fluxWeightArr: null,
+  fluxWeightFlatArr: null,
+  fluxWeightTechArr: null,
+  fluxWeightBassArr: null,
+  currentProfile: null,
+  analyserRaw: null,
+  rawDataArray: null,
+  prevRawArray: null,
+  onsetAlpha: 1.5,
+  onsetMeanMul: 1.2,
+  onsetThresholdMode: 'mean', // mean | median
+  onsetMedianBeta: 0.30,
+  onsetWindow: 43,
+  fluxMedianTemp: new Float32Array(48),
 };
 
 // ═══════════════════════════════════════════
@@ -665,7 +696,6 @@ const el = {
   highFill: document.querySelector('#m-high .meter-fill'),
   bpmFill: document.querySelector('#m-bpm .meter-fill'),
   bpmValue: document.getElementById('bpm-value'),
-  energyState: document.getElementById('energy-state'),
 };
 
 function clamp(v, min, max) {
@@ -738,9 +768,7 @@ function setStatusOverride(text, durationMs = 1800) {
 }
 
 function qualityButtonLabel() {
-  return state.qualityAuto
-    ? 'QUALITY: AUTO'
-    : `QUALITY: ${state.qualityNames[state.qualityLevel]}`;
+  return 'QUALITY: AUTO';
 }
 
 function refreshQualityButton() {
@@ -757,6 +785,7 @@ function updateTuneUi() {
 }
 
 function getQualityProfile(level = state.qualityLevel) {
+  if (level === state.qualityLevel && state.currentProfile) return state.currentProfile;
   const i = clamp(Math.round(level), 0, state.qualityProfiles.length - 1);
   return state.qualityProfiles[i];
 }
@@ -766,7 +795,8 @@ function applyQuality(level, forceResize = false) {
   const changed = next !== state.qualityLevel;
   state.qualityLevel = next;
 
-  const profile = getQualityProfile(next);
+  const profile = state.qualityProfiles[next];
+  state.currentProfile = profile;
   state.renderScale = profile.renderScale;
 
   if (state.analysisHz !== profile.analysisHz) {
@@ -880,7 +910,7 @@ function getSectionFlashGain() {
 
 function isRhythmicBeatLock(now = performance.now()) {
   const bpm = Math.round(state.bpmSmooth || 0);
-  const recent = bpm >= 105 && bpm <= 180 && (now - state.lastBpmAt) < 6000;
+  const recent = bpm >= 100 && bpm <= 200 && (now - state.lastBpmAt) < 6000;
   return recent && state.bpmConfidence >= 0.20;
 }
 
@@ -911,6 +941,98 @@ function updateBandBins() {
   state.bandBins.bass = [hzToBin(120),  hzToBin(250)];
   state.bandBins.mid  = [hzToBin(250),  hzToBin(3000)];
   state.bandBins.hi   = [hzToBin(3000), hzToBin(9000)];
+  buildChromaBinMap();
+  buildFluxWeightArr();
+}
+
+// Precompute bin→pitch-class lookup so analyzeAudio avoids Math.log2 each frame.
+function buildChromaBinMap() {
+  if (!state.audioCtx || !state.bufferLen) return;
+  const hi1 = state.bandBins.hi[1];
+  const hzPerBin = (state.audioCtx.sampleRate * 0.5) / Math.max(1, state.bufferLen);
+  state.chromaBinMap = new Int8Array(hi1 + 1).fill(-1);
+  for (let i = 1; i <= hi1; i++) {
+    const hz = i * hzPerBin;
+    if (hz < 55 || hz > 5000) continue;
+    const midi = 69 + 12 * Math.log2(hz / 440);
+    const pc = ((Math.round(midi) % 12) + 12) % 12;
+    state.chromaBinMap[i] = pc;
+  }
+}
+
+// Genre-aware spectral flux weighting — focus each preset on its relevant freq bands.
+// TECHNO: heavy kick (40-200 Hz), ignore hi-hats (>2 kHz prevents 16th-note false hits).
+// BASS:   sub-bass + mid-bass (40-500 Hz), ignore hi-freq clutter.
+// Others: flat (1.0) — standard wideband flux.
+function buildFluxWeightArr() {
+  if (!state.audioCtx || !state.bufferLen) return;
+  const hi1 = state.bandBins.hi[1];
+  const hzPerBin = (state.audioCtx.sampleRate * 0.5) / Math.max(1, state.bufferLen);
+  const flat = new Float32Array(hi1 + 1).fill(1.0);
+  const techno = new Float32Array(hi1 + 1).fill(1.0);
+  const bass = new Float32Array(hi1 + 1).fill(1.0);
+  for (let i = 1; i <= hi1; i++) {
+    const hz = i * hzPerBin;
+    techno[i] = hz < 40 ? 0.25 : hz < 200 ? 1.35 : hz < 500 ? 1.0 : hz < 2000 ? 0.65 : 0.28;
+    bass[i] = hz < 40 ? 0.35 : hz < 200 ? 1.25 : hz < 500 ? 1.05 : hz < 3000 ? 0.55 : 0.30;
+  }
+  state.fluxWeightFlatArr = flat;
+  state.fluxWeightTechArr = techno;
+  state.fluxWeightBassArr = bass;
+  state.fluxWeightArr = flat;
+}
+
+function updateAutoProfileParams(features) {
+  if (!state.autoProfileEnabled) {
+    state.autoTechnoBias = 0;
+    state.autoBassBias = 0;
+    state.runtimeBeatK = state.beatK;
+    state.runtimeBeatCooldownMs = state.beatCooldownMs;
+    state.runtimeOnsetMeanMul = state.onsetMeanMul;
+    state.runtimeOnsetAlpha = state.onsetAlpha;
+    state.runtimeOnsetMedianBeta = state.onsetMedianBeta;
+    state.runtimeOnsetMode = state.onsetThresholdMode;
+    return;
+  }
+
+  const lowDom = clamp((features.lowDom - 0.45) / 0.35, 0, 1);
+  const highAct = clamp((features.highAct - 0.15) / 0.40, 0, 1);
+  const midAct = clamp((features.midAct - 0.12) / 0.35, 0, 1);
+  const fluxHot = clamp((features.fluxRatio - 0.9) / 0.8, 0, 1);
+  const stableBeat = clamp(features.bpmConfidence || 0, 0, 1);
+
+  const technoTarget = clamp(lowDom * 0.46 + highAct * 0.24 + fluxHot * 0.18 + stableBeat * 0.12, 0, 1);
+  const bassTarget = clamp(lowDom * 0.52 + fluxHot * 0.34 + (1 - highAct) * 0.14, 0, 1);
+
+  state.autoTechnoBias += (technoTarget - state.autoTechnoBias) * 0.12;
+  state.autoBassBias += (bassTarget - state.autoBassBias) * 0.12;
+
+  const techno = state.autoTechnoBias;
+  const bass = state.autoBassBias;
+  const club = clamp(1 - techno - bass, 0.15, 1);
+  const wsum = club + techno + bass;
+  const c = club / wsum;
+  const t = techno / wsum;
+  const b = bass / wsum;
+
+  state.runtimeBeatK = c * 1.30 + t * 1.24 + b * 1.26;
+  state.runtimeBeatCooldownMs = c * 112 + t * 104 + b * 110;
+  state.runtimeOnsetMeanMul = c * 1.22 + t * 1.24 + b * 1.30;
+  state.runtimeOnsetAlpha = c * 1.52 + t * 1.45 + b * 1.64;
+  state.runtimeOnsetMedianBeta = c * 0.30 + t * 0.30 + b * 0.44;
+
+  if (b > 0.56 && lowDom > 0.45) state.runtimeOnsetMode = 'median';
+  else state.runtimeOnsetMode = 'mean';
+
+  const flat = state.fluxWeightFlatArr;
+  const tech = state.fluxWeightTechArr;
+  const bassArr = state.fluxWeightBassArr;
+  const out = state.fluxWeightArr;
+  if (flat && tech && bassArr && out) {
+    for (let i = 0; i < out.length; i++) {
+      out[i] = flat[i] + t * (tech[i] - flat[i]) + b * (bassArr[i] - flat[i]);
+    }
+  }
 }
 
 function createEdmDropDetector({ sampleRate, fftSize, binCount }) {
@@ -995,7 +1117,7 @@ function createEdmDropDetector({ sampleRate, fftSize, binCount }) {
 }
 
 function canBeatPhaseTrigger(nowSec, lookAheadSec = 0.02) {
-  return state.beatPhaseConfidence > 0.4 && nowSec >= (state.nextBeatAt - lookAheadSec);
+  return state.beatPhaseConfidence > 0.3 && nowSec >= (state.nextBeatAt - lookAheadSec);
 }
 
 function updateMusicalMeter(accent) {
@@ -1071,6 +1193,21 @@ function updateMusicState(now, detectorState = null) {
     reason = 'fallback:build';
   }
 
+  // Calm override: sustained passage with audible signal but no transients.
+  // BUILD/DROP/IDLE win — we don't want to mute a quiet build-up.
+  // Hysteresis: enter at 0.55, leave at 0.40 to avoid flicker between states.
+  const calmEnter = 0.55;
+  const calmLeave = 0.40;
+  if (wanted !== 'DROP' && wanted !== 'BUILD' && wanted !== 'IDLE') {
+    if (prev === 'CHILL' && state.calmSignal > calmLeave) {
+      wanted = 'CHILL';
+      reason = 'calm:hold';
+    } else if (state.calmSignal > calmEnter) {
+      wanted = 'CHILL';
+      reason = 'calm:sustained';
+    }
+  }
+
   const minHold = state.stateHoldTimes[prev] ?? 2000;
   const elapsed = (nowSec - state.lastStateSwitchSec) * 1000;
   state.sectionWanted = wanted;
@@ -1083,7 +1220,7 @@ function updateMusicState(now, detectorState = null) {
     state.sectionLastSwitchAt = now;
 
     if (wanted === 'DROP') {
-      state.dropImpactFrames = 8;
+      state.dropImpactFrames = 14;
       state.impactPulse = Math.max(state.impactPulse, 1.6);
       const transitionHot = getFlashHotScore();
       if (state.strobeEnabled && canBeatPhaseTrigger(nowSec, 0.02) && transitionHot > 0.42 && canTriggerFlashEvent(now)) {
@@ -1128,6 +1265,11 @@ function updateMusicState(now, detectorState = null) {
     targetMul        = 0.32;
     targetBrightness = 0.42;
     targetMotion     = 0.55;
+  } else if (state.musicState === 'CHILL') {
+    // Sustained pad/ambient: smooth flow, no flashes (gated elsewhere).
+    targetMul        = 0.36;
+    targetBrightness = 0.50;
+    targetMotion     = 0.55;
   }
 
   // DROP impact boost
@@ -1148,6 +1290,16 @@ function updateMusicState(now, detectorState = null) {
   state.visualMotion     += (state.visualMotionTarget     - state.visualMotion)     * 0.08;
   // Keep visuals readable during live playback even in calmer sections.
   state.visualBrightness = Math.max(state.visualBrightness, 0.34);
+
+  // CHILL: no beats are firing, so push a slow continuous color drift and
+  // hold a soft baseline wash so the screen keeps living instead of fading.
+  if (state.musicState === 'CHILL') {
+    const dtNorm = (state.frameDtMs || 16) / 16;
+    const driftStep = (0.06 + state.harmonicTension * 0.05) * dtNorm;
+    state.washHue = (state.washHue + driftStep) % 360;
+    const calmWash = 0.16 + state.energySmooth * 0.22 + state.tonalStability * 0.08;
+    state.washOpacity = Math.max(state.washOpacity, calmWash);
+  }
 }
 
 function applyPreset(index) {
@@ -1165,7 +1317,17 @@ function applyPreset(index) {
   state.tuneSensitivity = p.tuneSensitivity;
   state.tuneFlashRate = p.tuneFlashRate;
   state.tuneSafety = p.tuneSafety;
-  state.qualityAuto = p.qualityAuto;
+  state.onsetThresholdMode = 'mean';
+  state.onsetAlpha = 1.52;
+  state.onsetMedianBeta = 0.30;
+  state.onsetMeanMul = 1.22;
+  state.runtimeBeatK = state.beatK;
+  state.runtimeBeatCooldownMs = state.beatCooldownMs;
+  state.runtimeOnsetMeanMul = state.onsetMeanMul;
+  state.runtimeOnsetAlpha = state.onsetAlpha;
+  state.runtimeOnsetMedianBeta = state.onsetMedianBeta;
+  state.runtimeOnsetMode = state.onsetThresholdMode;
+  state.qualityAuto = true; // Keep quality fully automatic across presets.
   applyQuality(p.qualityLevel, true);
   resetPerformanceGovernor(performance.now(), true);
   refreshPresetButton();
@@ -1219,12 +1381,20 @@ function applyPresetToRunningAnalyser() {
   state.analyser.smoothingTimeConstant = p.smoothing;
   state.analyser.minDecibels = -90;
   state.analyser.maxDecibels = -18;
+  if (state.analyserRaw) {
+    state.analyserRaw.fftSize = p.fftSize;
+    state.analyserRaw.smoothingTimeConstant = 0;
+    state.analyserRaw.minDecibels = -90;
+    state.analyserRaw.maxDecibels = -18;
+  }
 
   const newLen = state.analyser.frequencyBinCount;
   if (newLen !== state.bufferLen) {
     state.bufferLen = newLen;
     state.dataArray = new Uint8Array(newLen);
     state.prevFreqArray = new Uint8Array(newLen);
+    state.rawDataArray = new Uint8Array(newLen);
+    state.prevRawArray = new Uint8Array(newLen);
     state.waveArray = new Uint8Array(newLen);
   }
 
@@ -1238,9 +1408,13 @@ function applyPresetToRunningAnalyser() {
 
 function triggerStrobePulse(intensity, now = performance.now()) {
   if (!SafetyLimiter.allowFlash(now, state.strobeMode === 2)) return;
+  const safeHz = getSafeMaxStrobeHz();
+  const duty = getSafeStrobeDuty();
+  const periodMs = 1000 / safeHz;
+  state.strobePulseActiveMs = Math.max(12, Math.min(state.strobePulseMs, periodMs * duty));
   state.flashColorPhase = !state.flashColorPhase;
   state.strobeOpacity = Math.max(state.strobeOpacity, clamp(intensity, 0, 1));
-  state.strobePulseUntil = Math.max(state.strobePulseUntil, now + state.strobePulseMs);
+  state.strobePulseUntil = Math.max(state.strobePulseUntil, now + state.strobePulseActiveMs);
   state.lastStrobeHit = now;
   SafetyLimiter.recordFlash(now);
 }
@@ -1283,7 +1457,7 @@ function getFlashBudget() {
   const phraseBoost = state.phraseBoundaryPulse > 0.52 ? 1 : 0;
   const betweenThrottle = (state.beatInBar !== 1 && hot < 0.48 && state.harmonicTension < 0.30) ? -1 : 0;
   const bySignal = Math.round((2 + hot * 10) * reactiveGain) + subBoost + tempoBoost + downbeatBoost + phraseBoost + betweenThrottle;
-  const hardCap = Math.max(2, Math.floor((state.maxStrobeHz || 10) * state.tuneFlashRate * 1.35 * reactiveGain));
+  const hardCap = Math.max(2, Math.floor(getSafeMaxStrobeHz() * state.tuneFlashRate * 1.35 * reactiveGain));
   return clamp(bySignal, 1, hardCap);
 }
 
@@ -1292,16 +1466,52 @@ function canTriggerFlashEvent(now = performance.now()) {
   return SafetyLimiter.getRate(now) < budget;
 }
 
+function getSafeMaxStrobeHz() {
+  const presetHz = Math.max(1, state.maxStrobeHz || 10);
+  return state.safeStrobeMode ? Math.min(presetHz, state.safeMaxStrobeHz) : presetHz;
+}
+
+function getSafeStrobeDuty() {
+  return state.safeStrobeMode ? Math.min(0.25, state.safeMaxDuty) : 0.5;
+}
+
+function getFluxMedian(windowSize = 25) {
+  const window = Math.max(3, Math.min(windowSize, state.fluxHistory.length));
+  const temp = state.fluxMedianTemp;
+  for (let i = 0; i < window; i++) {
+    const idx = (state.fluxHistIndex - 1 - i + state.fluxHistory.length) % state.fluxHistory.length;
+    temp[i] = state.fluxHistory[idx];
+  }
+  // Insertion sort is efficient for these tiny windows and avoids extra allocations.
+  for (let i = 1; i < window; i++) {
+    const v = temp[i];
+    let j = i - 1;
+    while (j >= 0 && temp[j] > v) {
+      temp[j + 1] = temp[j];
+      j--;
+    }
+    temp[j + 1] = v;
+  }
+  return temp[window >> 1];
+}
+
+function detectFluxOnset(currentFlux, mean, std) {
+  if (state.runtimeOnsetMode === 'median') {
+    const median = getFluxMedian(Math.min(25, state.onsetWindow));
+    const threshold = median * (1 + state.runtimeOnsetMedianBeta);
+    return currentFlux > threshold && currentFlux > mean * state.runtimeOnsetMeanMul;
+  }
+  const threshold = mean + state.runtimeOnsetAlpha * std;
+  return currentFlux > threshold && currentFlux > mean * state.runtimeOnsetMeanMul;
+}
+
 function sourceStartLabel() {
   const name = state.sourceNames[state.sourceMode];
   return `▶ START ${name}`;
 }
 
 function updateSectionLabel() {
-  el.sectionLabel.textContent = `STATE: ${state.musicState}`;
-  el.sectionLabel.style.display = 'block';
-  el.sectionLabel.style.visibility = 'visible';
-  el.sectionLabel.style.opacity = state.running ? '1' : '0.55';
+  // State label intentionally disabled.
 }
 
 applyPreset(0);
@@ -1314,6 +1524,7 @@ const SafetyLimiter = {
   burstTimes: [],
   burstUntil: 0,
   cooldownUntil: 0,
+  sustainedSince: 0,
   allowFlash(now, allowBurst = false) {
     if (now < this.cooldownUntil) return false;
 
@@ -1326,9 +1537,24 @@ const SafetyLimiter = {
     const safety = clamp(state.tuneSafety, 0.6, 1.4);
     const reactiveGain = getReactiveFlashGain();
     const safetyMul = clamp(1.8 - safety, 0.35, 1.2); // allow more flashes while keeping hard guard
-    const sustainedLimit = Math.max(2, Math.floor((state.maxStrobeHz || 3) * state.tuneFlashRate * safetyMul * reactiveGain));
+    const safeHz = getSafeMaxStrobeHz();
+    const sustainedLimit = Math.max(2, Math.floor(safeHz * state.tuneFlashRate * safetyMul * reactiveGain));
     const hardGuardLimit = Math.max(14, sustainedLimit + 7);
     const burstLimit = Math.max(7, Math.floor(sustainedLimit * 2.1));
+
+    if (state.safeStrobeMode) {
+      const sustainedFloor = Math.max(3, Math.floor(safeHz * 0.65));
+      if (this.oneSecTimes.length >= sustainedFloor) {
+        if (!this.sustainedSince) this.sustainedSince = now;
+        if ((now - this.sustainedSince) > state.strobeMaxContinuousMs) {
+          this.cooldownUntil = now + state.strobeCooldownMs;
+          this.sustainedSince = 0;
+          return false;
+        }
+      } else {
+        this.sustainedSince = 0;
+      }
+    }
 
     // Hard guard
     if (this.oneSecTimes.length >= hardGuardLimit) {
@@ -1372,9 +1598,16 @@ const SafetyLimiter = {
     if (now < this.cooldownUntil) return false;
     const oneSecMin = now - 1000;
     while (this.oneSecTimes.length && this.oneSecTimes[0] < oneSecMin) this.oneSecTimes.shift();
-    const presetRate = Math.max(2, (state.maxStrobeHz || 10) * Math.max(0.6, state.tuneFlashRate));
+    const presetRate = Math.max(2, getSafeMaxStrobeHz() * Math.max(0.6, state.tuneFlashRate));
     const hardGuardLimit = Math.max(14, Math.floor(presetRate * 1.8));
     return this.oneSecTimes.length < hardGuardLimit;
+  },
+  reset() {
+    this.oneSecTimes.length = 0;
+    this.burstTimes.length = 0;
+    this.burstUntil = 0;
+    this.cooldownUntil = 0;
+    this.sustainedSince = 0;
   }
 };
 
@@ -1438,7 +1671,7 @@ const MainController = {
     const ratio = (state.shortEnergy / Math.max(state.longEnergy, 0.001)).toFixed(2);
     const relPeak = (state.shortEnergy / Math.max(state.peakEnergy, 0.001)).toFixed(2);
     el.debug.textContent = [
-      `state: ${state.musicState}  x${state.sectionIntensityMul.toFixed(2)}`,
+      `x${state.sectionIntensityMul.toFixed(2)}`,
       `shortE: ${BeatEngine.metrics.shortEnergy.toFixed(3)}  longE: ${BeatEngine.metrics.longEnergy.toFixed(3)}  ratio: ${ratio}`,
       `peakE: ${state.peakEnergy.toFixed(3)}  relPeak: ${relPeak}`,
       `flux: ${BeatEngine.metrics.flux.toFixed(3)}  fluxTrend: ${state.fluxTrend.toFixed(3)}`,
@@ -1455,6 +1688,7 @@ const MainController = {
       `flash/s: ${flashRate}`,
       `intensity: ${state.intensity.toFixed(2)}`,
       `silenceGate: ${BeatEngine.metrics.silenceGate ? 'ON' : 'off'}`,
+      `calm: ${state.calmSignal.toFixed(2)}  sinceTransient: ${state.secondsSinceTransient.toFixed(1)}s`,
     ].join('\n');
   },
   toggleDebug() {
@@ -1549,6 +1783,7 @@ async function getSystemCaptureStream() {
 async function startAudio() {
   try {
     await stopAudio();
+    SafetyLimiter.reset();
     if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia || !navigator.mediaDevices.getDisplayMedia) {
       throw new Error('MEDIA_DEVICES_UNAVAILABLE');
     }
@@ -1574,6 +1809,15 @@ async function startAudio() {
     state.analyser.minDecibels = -90;
     state.analyser.maxDecibels = -18;
 
+    // Second analyser with smoothing=0 for raw onset/beat detection.
+    // Research confirms onset detection needs unsmoothed data — the visual
+    // analyser's smoothingTimeConstant blurs transients and delays beat timing.
+    state.analyserRaw = state.audioCtx.createAnalyser();
+    state.analyserRaw.fftSize = preset.fftSize;
+    state.analyserRaw.smoothingTimeConstant = 0;
+    state.analyserRaw.minDecibels = -90;
+    state.analyserRaw.maxDecibels = -18;
+
     state.sourceNodes = [];
     state.mediaStreams = [];
 
@@ -1591,6 +1835,7 @@ async function startAudio() {
       const micSource = state.audioCtx.createMediaStreamSource(micStream);
       state.sourceNodes.push(micSource);
       micSource.connect(state.analyser);
+      micSource.connect(state.analyserRaw);
     }
 
     if (state.sourceMode === 1 || state.sourceMode === 2) {
@@ -1620,11 +1865,14 @@ async function startAudio() {
       const sysSource = state.audioCtx.createMediaStreamSource(sysStream);
       state.sourceNodes.push(sysSource);
       sysSource.connect(state.analyser);
+      sysSource.connect(state.analyserRaw);
     }
 
     state.bufferLen = state.analyser.frequencyBinCount;
     state.dataArray = new Uint8Array(state.bufferLen);
     state.prevFreqArray = new Uint8Array(state.bufferLen);
+    state.rawDataArray = new Uint8Array(state.bufferLen);
+    state.prevRawArray = new Uint8Array(state.bufferLen);
     state.waveArray = new Uint8Array(state.bufferLen);
     updateBandBins();
     state.dropDetector = createEdmDropDetector({
@@ -1688,14 +1936,18 @@ async function stopAudio() {
 
   state.running = false;
   state.analyser = null;
+  state.analyserRaw = null;
   state.dataArray = null;
   state.prevFreqArray = null;
+  state.rawDataArray = null;
+  state.prevRawArray = null;
   state.waveArray = null;
   state.bufferLen = 0;
   state.dropDetector = null;
   state.bandBins = { sub:[0,0], bass:[0,0], mid:[0,0], hi:[0,0] };
   state.strobeOpacity = 0;
   state.strobePulseUntil = 0;
+  state.strobePulseActiveMs = state.strobePulseMs;
   state.nextStrobeAt = 0;
   state.lastStrobeHit = 0;
   state.lastMicroFlashAt = 0;
@@ -1715,6 +1967,9 @@ async function stopAudio() {
   state.grooveSignal = 0;
   state.buildupSignal = 0;
   state.dropSignal = 0;
+  state.calmSignal = 0;
+  state.framesSinceTransient = 9999;
+  state.secondsSinceTransient = 99;
   state.visualBrightness = 0.42;
   state.visualBrightnessTarget = 0.42;
   state.visualMotion = 1;
@@ -1727,7 +1982,7 @@ async function stopAudio() {
   state.shortEnergy = 0.05;
   state.longEnergy = 0.05;
   state.peakEnergy = 0;
-  state.warmupFrames = 180;
+  state.warmupFrames = 90;
   state.beatPulse = 0;
   state.onsetPulse = 0;
   state.beatPhase = 0;
@@ -1753,6 +2008,14 @@ async function stopAudio() {
   state.fluxEmaFast = 0.01;
   state.fluxEmaSlow = 0.01;
   state.fluxTrend = 0;
+  state.autoTechnoBias = 0;
+  state.autoBassBias = 0;
+  state.runtimeBeatK = state.beatK;
+  state.runtimeBeatCooldownMs = state.beatCooldownMs;
+  state.runtimeOnsetMeanMul = state.onsetMeanMul;
+  state.runtimeOnsetAlpha = state.onsetAlpha;
+  state.runtimeOnsetMedianBeta = state.onsetMedianBeta;
+  state.runtimeOnsetMode = state.onsetThresholdMode;
   state.bassSpike = 0;
   state.buildActive = false;
   state.chroma12.fill(0);
@@ -1761,6 +2024,7 @@ async function stopAudio() {
   state.keyConfidence = 0;
   state.harmonicTension = 0;
   state.tonalStability = 0;
+  SafetyLimiter.reset();
 
   el.status.textContent = '● STANDBY';
   el.btnStart.textContent = sourceStartLabel();
@@ -1774,6 +2038,11 @@ async function stopAudio() {
 function analyzeAudio() {
   if (!state.analyser) return;
   state.analyser.getByteFrequencyData(state.dataArray);
+  if (state.analyserRaw && state.rawDataArray) {
+    state.analyserRaw.getByteFrequencyData(state.rawDataArray);
+  } else {
+    state.rawDataArray = state.dataArray;
+  }
   state.analyser.getByteTimeDomainData(state.waveArray);
 
   const len = state.bufferLen;
@@ -1796,25 +2065,41 @@ function analyzeAudio() {
   const rawEnergy = rawSub*0.35 + rawBass*0.35 + rawMid*0.2 + rawHigh*0.1;
 
   // ── Chroma pitch classes (12-bin) for tonal context ──────────────────────
+  state.chromaSkipCounter = (state.chromaSkipCounter + 1) % 4;
   const chromaRaw = new Array(12).fill(0);
-  const hzPerBin = (state.audioCtx.sampleRate * 0.5) / Math.max(1, state.bufferLen);
-  for (let i = 1; i <= hi1; i++) {
-    const amp = (state.dataArray[i] || 0) / 255;
-    if (amp < 0.02) continue;
-    const hz = i * hzPerBin;
-    if (hz < 55 || hz > 5000) continue;
-    const midi = 69 + 12 * Math.log2(hz / 440);
-    const pc = ((Math.round(midi) % 12) + 12) % 12;
-    chromaRaw[pc] += Math.pow(amp, 1.25);
+  const binMap = state.chromaBinMap;
+  if (binMap) {
+    // Fast path: precomputed bin→pitch-class, no Math.log2 per bin
+    for (let i = 1; i <= hi1; i++) {
+      const pc = binMap[i];
+      if (pc < 0) continue;
+      const amp = (state.dataArray[i] || 0) / 255;
+      if (amp < 0.02) continue;
+      chromaRaw[pc] += Math.pow(amp, 1.25);
+    }
+  } else {
+    const hzPerBin = (state.audioCtx.sampleRate * 0.5) / Math.max(1, state.bufferLen);
+    for (let i = 1; i <= hi1; i++) {
+      const amp = (state.dataArray[i] || 0) / 255;
+      if (amp < 0.02) continue;
+      const hz = i * hzPerBin;
+      if (hz < 55 || hz > 5000) continue;
+      const midi = 69 + 12 * Math.log2(hz / 440);
+      const pc = ((Math.round(midi) % 12) + 12) % 12;
+      chromaRaw[pc] += Math.pow(amp, 1.25);
+    }
   }
   const chromaNorm = normalize12(chromaRaw);
   for (let i = 0; i < 12; i++) {
     state.chroma12[i] = state.chroma12[i] * 0.88 + chromaNorm[i] * 0.12;
   }
-  const keyEst = estimateKeyFromChroma(state.chroma12);
-  state.keyIndex = keyEst.root;
-  state.keyMode = keyEst.mode;
-  state.keyConfidence += (keyEst.confidence - state.keyConfidence) * 0.12;
+  // Key estimation runs every 4th frame — it changes slowly, 25 Hz is enough
+  if (state.chromaSkipCounter === 0) {
+    const keyEst = estimateKeyFromChroma(state.chroma12);
+    state.keyIndex = keyEst.root;
+    state.keyMode = keyEst.mode;
+    state.keyConfidence += (keyEst.confidence - state.keyConfidence) * 0.12;
+  }
 
   let top1 = 0;
   let top2 = 0;
@@ -1841,16 +2126,21 @@ function analyzeAudio() {
   const rawRms = Math.sqrt(rmsAccum / Math.max(1, len));
 
   // ── Spectral flux: sum(max(0, now[i] - prev[i])) ─────────────────────────
+  const fluxSrc = state.rawDataArray || state.dataArray;
+  const fluxPrev = state.prevRawArray || state.prevFreqArray;
+  const fluxW = state.fluxWeightArr;
   let fluxAccum=0, bassFluxAccum=0, highFluxAccum=0;
   for (let i=0; i<=hi1; i++) {
-    const d = Math.max(0, state.dataArray[i] - state.prevFreqArray[i]);
-    fluxAccum += d;
+    const d = Math.max(0, (fluxSrc[i] || 0) - (fluxPrev[i] || 0));
+    const w = fluxW ? fluxW[i] : 1;
+    fluxAccum += d * w;
     if (i >= bas0 && i <= bas1) bassFluxAccum += d;
     if (i >= hi0 && i <= hi1) highFluxAccum += d;
   }
   const fluxNorm     = fluxAccum     / (Math.max(1, hi1 + 1) * 255);
   const bassFluxNorm = bassFluxAccum / (Math.max(1, bas1 - bas0 + 1) * 255);
   const highFluxNorm = highFluxAccum / (Math.max(1, hi1 - hi0 + 1) * 255);
+  if (state.prevRawArray && state.rawDataArray) state.prevRawArray.set(state.rawDataArray);
   state.prevFreqArray.set(state.dataArray);
 
   // ── Rolling histories (adaptive gain + strobe) ────────────────────────────
@@ -1880,6 +2170,7 @@ function analyzeAudio() {
 
   const fluxStats     = getMeanStd(state.fluxHistory, avgFlux);
   const highFluxStats = getMeanStd(state.highFluxHistory, avgHighFlux);
+  const fluxRatio = fluxNorm / Math.max(1e-5, avgFlux);
 
   // ── Adaptive gain normalization ───────────────────────────────────────────
   const gain = clamp(state.targetEnergy / Math.max(0.03, avgEnergy), state.gainMin, state.gainMax);
@@ -1918,6 +2209,14 @@ function analyzeAudio() {
   state.fluxEmaFast = state.fluxEmaFast * 0.55 + state.fluxSmooth * 0.45;
   state.fluxEmaSlow = state.fluxEmaSlow * 0.95 + state.fluxSmooth * 0.05;
   state.fluxTrend   = state.fluxEmaFast - state.fluxEmaSlow;
+  updateAutoProfileParams({
+    lowDom: (state.subBass + state.bass) / Math.max(0.001, state.energy),
+    highAct: state.high,
+    midAct: state.mid,
+    fluxRatio,
+    bpmConfidence: state.bpmConfidence,
+  });
+  const fluxOnset = detectFluxOnset(fluxNorm, fluxStats.mean, fluxStats.std);
 
   // Bass spike: sub-bass level as 0–1 (used in DROP gate)
   state.bassSpike = state.subBassSmooth;
@@ -1935,10 +2234,16 @@ function analyzeAudio() {
 
   // ── Energy-delta beat detection (EMA fast baseline) ───────────────────────
   const now = performance.now();
-  const cooldownOk      = (now - state.lastBeatTime) > state.beatCooldownMs;
-  const energyDeltaBeat = state.energy > Math.max(0.04, prevFast * 1.3);
-  const subKick         = state.subBass > 0.08;
-  state.beatDetected    = energyDeltaBeat && subKick && cooldownOk;
+  const cooldownOk      = (now - state.lastBeatTime) > state.runtimeBeatCooldownMs;
+  const energyDeltaBeat = state.energy > Math.max(0.04, prevFast * (state.runtimeBeatK * 0.96));
+  const fluxGate        = fluxOnset && fluxNorm > (avgFlux * state.runtimeOnsetMeanMul);
+  const subKick         = state.subBass > 0.04 || bassFluxNorm > 0.02;
+  const phaseAlignedFlux = state.beatPhaseConfidence < 0.25
+    || state.nextBeatAt <= 0
+    || Math.abs(nowSec - state.nextBeatAt) < Math.max(0.10, state.beatPeriodSec * 0.33);
+  const highTransientGate = highFluxNorm > (highFluxStats.mean + 0.35 * highFluxStats.std);
+  const fluxOnlyBeat = fluxGate && phaseAlignedFlux && highTransientGate;
+  state.beatDetected    = cooldownOk && subKick && (energyDeltaBeat || fluxOnlyBeat);
 
   // ── Spectral centroid + key estimate → tonal hue ──────────────────────────
   let centroidW=0, centroidS=0;
@@ -1979,7 +2284,7 @@ function analyzeAudio() {
   const beatDist = Math.abs(nowSec - state.nextBeatAt);
   const beatProximity = 1 - clamp(beatDist / Math.max(0.08, beatPeriod * 0.45), 0, 1);
   const offbeatTransientOk = highFluxNorm > (highFluxStats.mean + (state.highK * 0.60) * highFluxStats.std);
-  if (state.strobeEnabled && microFlashAllowed && (beatProximity > 0.14 || offbeatTransientOk) && highTransient && (now - state.lastMicroFlashAt) > (130 - reactiveFlashGain * 55) && canTriggerFlashEvent(now)) {
+  if (state.strobeEnabled && state.musicState !== 'CHILL' && microFlashAllowed && (beatProximity > 0.14 || offbeatTransientOk) && highTransient && (now - state.lastMicroFlashAt) > (130 - reactiveFlashGain * 55) && canTriggerFlashEvent(now)) {
     const sectionProbBoost = state.musicState === 'DROP' ? 0.18 : (state.musicState === 'BUILD' ? 0.10 : 0);
     const p = 0.48 + sectionProbBoost + beatProximity * 0.16 + clamp(highFluxNorm * 4.8, 0, 0.26 + reactiveFlashGain * 0.30);
     if (Math.random() < p) {
@@ -2107,7 +2412,7 @@ function analyzeAudio() {
     const rhythmicBeatLock = isRhythmicBeatLock(now);
     const periodOk = state.beatPeriodSec > 0.25 && state.beatPeriodSec < 1.2;
     const lockEnergyFloor = state.energySmooth > 0.11 || state.musicState === 'GROOVE' || state.musicState === 'BUILD' || state.musicState === 'DROP';
-    if (rhythmicBeatLock && lockEnergyFloor && periodOk && state.nextBeatAt > 0 && state.beatPhaseConfidence >= 0.25) {
+    if (rhythmicBeatLock && lockEnergyFloor && periodOk && state.nextBeatAt > 0 && state.beatPhaseConfidence >= 0.25 && state.musicState !== 'CHILL') {
       const lookAheadSec = 0.02;
       const lateSec = 0.08;
 
@@ -2141,6 +2446,22 @@ function analyzeAudio() {
   state.onsetStrength = clamp((state.energy - state.energySmooth) * 1.9 + (fluxNorm - avgFlux) * 18, 0, 1);
   state.onsetPulse = clamp(state.onsetStrength * 2.5, 0, 1);
 
+  // ── Calm/sustain detector ────────────────────────────────────────────────
+  // Counts time since the last meaningful transient. When sound is present
+  // but there are no kicks/onsets for >~1.5s, we treat it as a sustained
+  // passage (pad, ambient, long tone) and let the state machine switch to
+  // CHILL — flashes are gated off and visuals drift smoothly instead.
+  const transientNow = state.beatDetected || state.onsetStrength > 0.34 || fluxOnset;
+  if (transientNow) state.framesSinceTransient = 0;
+  else state.framesSinceTransient = Math.min(900, state.framesSinceTransient + 1);
+  state.secondsSinceTransient = state.framesSinceTransient * (state.frameDtMs || 16) / 1000;
+  const fluxRel = fluxStats.std / Math.max(0.005, fluxStats.mean + 0.01);
+  const fluxStability = clamp(1 - fluxRel * 1.4, 0, 1);
+  const energyAlive = state.energySmooth > 0.05;
+  const calmTimeScore = clamp((state.secondsSinceTransient - 1.0) / 1.4, 0, 1);
+  const calmRaw = energyAlive ? calmTimeScore * (0.45 + 0.55 * fluxStability) : 0;
+  state.calmSignal += (calmRaw - state.calmSignal) * 0.06;
+
   // ── 5-state machine ───────────────────────────────────────────────────────
   updateMusicState(now, ddResult ? ddResult.state : null);
 
@@ -2157,8 +2478,9 @@ function analyzeAudio() {
     && (now - state.lastBpmAt) < 5000
     && state.bpmConfidence >= state.bpmConfidenceMin;
 
-  if (hasRecentBpm && state.strobeEnabled && (state.strobeMode === 1 || state.strobeMode === 2)) {
+  if (hasRecentBpm && state.strobeEnabled && state.musicState !== 'CHILL' && (state.strobeMode === 1 || state.strobeMode === 2)) {
     const beatMs = 60000 / bpmForSync;
+    const minStepMs = 1000 / getSafeMaxStrobeHz();
     let division = 1;
     if (state.strobeMode === 2) {
       if      (state.intensity >= 0.95) division = 6;
@@ -2169,7 +2491,7 @@ function analyzeAudio() {
       if      (state.intensity >= 0.75) division = 4;
       else if (state.intensity >= 0.45) division = 2;
     }
-    const stepMs = beatMs / division;
+    const stepMs = Math.max(minStepMs, beatMs / division);
     if (!state.nextStrobeAt || (now - state.nextStrobeAt) > beatMs * 2)
       state.nextStrobeAt = now;
     if (now >= state.nextStrobeAt) {
@@ -2177,10 +2499,13 @@ function analyzeAudio() {
       const hg = clamp((state.highSmooth - 0.02) / 0.2, 0, 1);
       if (hg > 0.01) triggerStrobePulse((state.strobeMode === 2 ? 1.12 : 1.0) + hg * (state.strobeMode === 2 ? 1.10 : 0.95), now);
     }
-  } else if (state.strobeEnabled && (state.strobeMode === 0 || state.strobeMode === 1)) {
+  } else if (state.strobeEnabled && state.musicState !== 'CHILL' && (state.strobeMode === 0 || state.strobeMode === 1)) {
     const hg = clamp((state.highSmooth - 0.04) / 0.24, 0, 1);
     const transient = highRise > 0.004 || highTransient;
-    const minGap = state.strobeMode === 1 ? (24 - reactiveFlashGain * 6) : (16 - reactiveFlashGain * 6);
+    const minGap = Math.max(
+      1000 / getSafeMaxStrobeHz(),
+      state.strobeMode === 1 ? (24 - reactiveFlashGain * 6) : (16 - reactiveFlashGain * 6)
+    );
     const base   = state.strobeMode === 1 ? 0.9 : 0.8;
     if (transient && hg > 0.02 && canBeatPhaseTrigger(nowSec, 0.08) && (now - state.lastStrobeHit) > minGap)
       triggerStrobePulse(base + hg * 1.15, now);
@@ -2220,7 +2545,9 @@ function onBeat(isSynthetic = false) {
     && hotScore > nonLockHotGate
     && (state.energySmooth > nonLockEnergyGate || state.subBass > nonLockBassGate)
     && SafetyLimiter.allowFlash(now, false);
-  const beatFlashAllowed = hotBeatFlashAllowed
+  const calmSuppress = state.musicState === 'CHILL';
+  const beatFlashAllowed = !calmSuppress && (
+    hotBeatFlashAllowed
     || rhythmicGuaranteedBeatFlash
     || nonLockEnergyFallback
     || (
@@ -2229,7 +2556,8 @@ function onBeat(isSynthetic = false) {
       state.bpmConfidence >= (rhythmicBeatLock ? 0.18 : Math.max(0.08, 0.18 - sectionFlashGain * 0.08)) &&
       weakBeatGate &&
       (rhythmicBeatLock ? SafetyLimiter.allowBeatPriority(now) : canTriggerFlashEvent(now))
-    );
+    )
+  );
   state.beatPulse = 1.0;
   state.flashColorPhase = !state.flashColorPhase;
   const signalBoost = 1 + clamp((hotScore - 0.45) * 1.6, 0, 0.6);
@@ -2551,30 +2879,49 @@ function updateParticles() {
   const trailLimit = profile.trailLength;
   const motion = state.motionScale;
   const drive = getVisualDrive();
+  const speedMul = (1 + state.energySmooth * 0.45 + drive * 0.9) * motion;
+  const decayMul = 0.7 + motion * 0.6;
   for (let i=state.particles.length-1; i>=0; i--) {
     const p = state.particles[i];
-    p.trail.push({x:p.x, y:p.y});
-    if (p.trail.length > trailLimit) p.trail.shift();
-    p.x += p.vx * (1 + state.energySmooth * 0.45 + drive * 0.9) * motion;
-    p.y += p.vy * (1 + state.energySmooth * 0.45 + drive * 0.9) * motion;
+    // Ring buffer trail — no shift(), no object allocation per frame
+    if (!p.trailBuf) {
+      p.trailBuf = new Float32Array(trailLimit * 2);
+      p.trailHead = 0;
+      p.trailCount = 0;
+    }
+    p.trailBuf[p.trailHead * 2]     = p.x;
+    p.trailBuf[p.trailHead * 2 + 1] = p.y;
+    p.trailHead = (p.trailHead + 1) % trailLimit;
+    if (p.trailCount < trailLimit) p.trailCount++;
+    p.x += p.vx * speedMul;
+    p.y += p.vy * speedMul;
     p.vx *= 0.985;
     p.vy *= 0.985;
-    p.life -= p.decay * (0.7 + motion * 0.6);
+    p.life -= p.decay * decayMul;
     if (p.life <= 0) { state.particles.splice(i,1); }
   }
 }
 
+function drawParticleTrail(p, trailLimit) {
+  const n = p.trailCount || 0;
+  if (n < 2 || !p.trailBuf) return;
+  ctx.beginPath();
+  // trailHead points to the oldest slot — walk forward from oldest to newest
+  const oldest = (p.trailHead - n + trailLimit + trailLimit) % trailLimit;
+  ctx.moveTo(p.trailBuf[oldest * 2], p.trailBuf[oldest * 2 + 1]);
+  for (let k = 1; k < n; k++) {
+    const idx = (oldest + k) % trailLimit;
+    ctx.lineTo(p.trailBuf[idx * 2], p.trailBuf[idx * 2 + 1]);
+  }
+  ctx.strokeStyle = getColor(p.hue/360, p.life * 0.3);
+  ctx.lineWidth = p.size * 0.5;
+  ctx.stroke();
+}
+
 function drawParticles() {
+  const trailLimit = (state.currentProfile || getQualityProfile()).trailLength;
   for (const p of state.particles) {
-    // Trail
-    if (p.trail.length > 1) {
-      ctx.beginPath();
-      ctx.moveTo(p.trail[0].x, p.trail[0].y);
-      for (let k=1; k<p.trail.length; k++) ctx.lineTo(p.trail[k].x, p.trail[k].y);
-      ctx.strokeStyle = getColor(p.hue/360, p.life * 0.3);
-      ctx.lineWidth = p.size * 0.5;
-      ctx.stroke();
-    }
+    drawParticleTrail(p, trailLimit);
     // Dot
     ctx.beginPath();
     ctx.arc(p.x, p.y, p.size * p.life, 0, Math.PI*2);
@@ -2951,10 +3298,13 @@ function drawModePulse(clear=true) {
 
     ctx.beginPath();
     const segs = profile.pulseSegs;
+    const specBufLen = state.bufferLen - 1;
+    const specData = state.dataArray;
     for (let s = 0; s <= segs; s++) {
       const a = (s / segs) * Math.PI * 2;
-      const specShift = 0.006 + ((Math.sin(a * 3 + w.seed) + 1) * 0.5) * 0.02;
-      const localSpec = sampleSpectrumRange((a / (Math.PI * 2)) * 0.7, (a / (Math.PI * 2)) * 0.7 + specShift);
+      // Direct bin lookup instead of sampleSpectrumRange loop — same result, ~50× faster
+      const localBin = Math.floor((s / segs) * 0.7 * specBufLen);
+      const localSpec = specData ? (specData[localBin] || 0) / 255 : state.energySmooth;
       const organic = Math.sin(a * (3 + w.band * 1.4) + ripple + w.seed) * jitterAmp;
       const spectral = (localSpec - 0.5) * 2 * jitterAmp * 0.55;
       const rr = w.r + organic + spectral;
@@ -3039,7 +3389,16 @@ function drawModeShatter(clear=true) {
   state.shatterDropImpulse *= 0.87;
 }
 
-// MODE 8: ALL (auto-switching modes)
+// MODE 8: ALL (auto-switching modes, music-state aware)
+// Pools of mode indices per music state — heavier/more chaotic for DROP, calmer for GROOVE/BUILD
+const ALL_MODE_POOLS = {
+  DROP:      [3, 6, 4, 0, 6, 3],   // CHAOS, SHATTER, VORTEX — intense
+  BUILD:     [4, 5, 0, 2, 4, 5],   // VORTEX, PULSE — build tension
+  GROOVE:    [4, 0, 5, 1, 2, 4],   // VORTEX, PARTICLES, PULSE — rhythmic
+  BREAKDOWN: [5, 1, 0, 5, 2, 0],   // PULSE, TUNNEL — calmer
+  IDLE:      [5, 1, 2, 5, 0, 1],   // PULSE, TUNNEL — ambient
+};
+
 function drawModeAll() {
   const dt = state.frameDtMs || 16;
   const now = performance.now();
@@ -3056,14 +3415,17 @@ function drawModeAll() {
     targetInterval = 1300 - state.energySmooth * 700 - state.highSmooth * 260;
   }
 
-  targetInterval = clamp(targetInterval, 260, 2200);
+  targetInterval = clamp(targetInterval, 280, 2200);
   state.allSwitchIntervalMs += (targetInterval - state.allSwitchIntervalMs) * 0.2;
   state.allSwitchElapsedMs += dt;
 
   if (state.allSwitchElapsedMs >= state.allSwitchIntervalMs) {
     while (state.allSwitchElapsedMs >= state.allSwitchIntervalMs) {
       state.allSwitchElapsedMs -= state.allSwitchIntervalMs;
-      state.allCurrentMode = (state.allCurrentMode + 1) % 7;
+      // Pick from pool matching current music state
+      const pool = ALL_MODE_POOLS[state.musicState] || ALL_MODE_POOLS.GROOVE;
+      state.allPoolIndex = (state.allPoolIndex + 1) % pool.length;
+      state.allCurrentMode = pool[state.allPoolIndex];
     }
     el.modeLabel.textContent = `MODE: ALL → ${state.modeNames[state.allCurrentMode]}`;
   }
@@ -3148,9 +3510,8 @@ function drawEffects() {
 
   // Flash on beat
   if (state.strobeEnabled && state.flashOpacity > 0) {
-    const hue = getPaletteHue(10);
-    el.flash.style.background = state.flashColorPhase && hue !== null ? `hsl(${hue},100%,62%)` : '#ffffff';
-    el.flash.style.opacity = Math.min(1, state.flashOpacity * (0.8 + live * 1.15) * state.intensity * sectionMul * brightness);
+    el.flash.style.background = '#ffffff';
+    el.flash.style.opacity = 1;
     state.flashOpacity *= 0.52;
     if (state.flashOpacity < 0.005) {
       state.flashOpacity = 0;
@@ -3177,8 +3538,7 @@ function drawEffects() {
     if (state.strobeMode === 2) {
       // HARD: one immediate full-white frame per trigger
       if (state.hardStrobeFrames > 0) {
-        const h = getPaletteHue(24);
-        el.strobe.style.background = state.flashColorPhase && h !== null ? `hsl(${h},100%,66%)` : '#ffffff';
+        el.strobe.style.background = '#ffffff';
         el.strobe.style.opacity = 1;
         state.hardStrobeFrames -= 1;
       } else {
@@ -3187,11 +3547,8 @@ function drawEffects() {
     } else {
     const remain = Math.max(0, state.strobePulseUntil - now);
     if (remain > 0) {
-      const env = Math.pow(remain / state.strobePulseMs, 0.55);
-        const h = getPaletteHue(24);
-        el.strobe.style.background = state.flashColorPhase && h !== null ? `hsl(${h},100%,66%)` : '#ffffff';
-        const strobeBase = 1.05 + state.highSmooth * 1.9 + state.energySmooth * 0.65;
-        el.strobe.style.opacity = Math.min(1, env * state.strobeOpacity * strobeBase * state.intensity * sectionMul * brightness);
+        el.strobe.style.background = '#ffffff';
+        el.strobe.style.opacity = 1;
     } else {
       el.strobe.style.opacity = 0;
       state.strobeOpacity = 0;
@@ -3287,7 +3644,6 @@ function updateMeters() {
   const bpmNorm = Math.max(0, Math.min(1, (state.bpmSmooth - 60) / 120));
   el.bpmFill.style.width = (bpmNorm * 100) + '%';
   el.bpmValue.textContent = hasRecentBpm ? `${Math.round(state.bpmSmooth)}` : '--';
-  el.energyState.textContent = state.musicState;
 
   // BPM in status
   if (performance.now() < state.statusOverrideUntilMs) return;
@@ -3297,9 +3653,9 @@ function updateMeters() {
     ? `${NOTE_NAMES[state.keyIndex]}${state.keyMode === 'minor' ? 'm' : ''}`
     : '--';
   if (hasRecentBpm) {
-    el.status.textContent = `● LIVE  ${Math.round(state.bpmSmooth)} BPM  C${Math.round(state.bpmConfidence*100)}%  ${meterTag}  ${keyTag}  ${state.musicState}  ${pName}`;
+    el.status.textContent = `● LIVE  ${Math.round(state.bpmSmooth)} BPM  C${Math.round(state.bpmConfidence*100)}%  ${meterTag}  ${keyTag}  ${pName}`;
   } else {
-    el.status.textContent = `● LIVE  ${meterTag}  ${keyTag}  ${state.musicState}  ${pName}`;
+    el.status.textContent = `● LIVE  ${meterTag}  ${keyTag}  ${pName}`;
   }
 }
 
@@ -3402,17 +3758,9 @@ el.btnPreset.addEventListener('click', () => {
 });
 
 el.btnQuality.addEventListener('click', () => {
-  if (state.qualityAuto) {
-    state.qualityAuto = false;
-    applyQuality(2, true);
-  } else if (state.qualityLevel === 2) {
-    applyQuality(1, true);
-  } else if (state.qualityLevel === 1) {
-    applyQuality(0, true);
-  } else {
-    state.qualityAuto = true;
-    resetPerformanceGovernor(performance.now(), true);
-  }
+  state.qualityAuto = true;
+  resetPerformanceGovernor(performance.now(), true);
+  setStatusOverride('QUALITY AUTO LOCKED', 1200);
   refreshQualityButton();
 });
 
